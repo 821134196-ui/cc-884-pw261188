@@ -1,0 +1,17 @@
+{
+  "name": "shadow-mirror-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "本地反向代理 + 影子目的地（回显验证、有界队列、会话粘滞采样、请求头黑名单）",
+  "scripts": {
+    "start": "node src/start-all.mjs",
+    "origin": "node src/origin.mjs",
+    "shadow": "node src/shadow.mjs",
+    "proxy": "node src/proxy.mjs",
+    "test": "node test/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

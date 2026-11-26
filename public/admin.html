@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>影子复制控制台</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #181f30; --panel2: #1f2840; --line: #2a3550;
+    --text: #e6ebf5; --muted: #8b97b0; --accent: #5b9dff; --ok: #3ecf8e;
+    --warn: #f5a524; --bad: #ff5d73;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  main { padding: 20px 24px 60px; max-width: 1280px; margin: 0 auto; display: grid; gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 14px; color: var(--accent); letter-spacing: .04em; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  select, input, button { font: inherit; }
+  select, input[type=text], input[type=number] {
+    width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 7px; padding: 8px 10px;
+  }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row input { flex: 1; }
+  button {
+    background: var(--accent); color: #0b1020; border: 0; border-radius: 7px; padding: 8px 14px;
+    font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  button:hover { filter: brightness(1.1); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+  .kpi { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .v { font-size: 20px; font-weight: 700; }
+  .kpi .k { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  .scroll { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+  .tag.ok { background: rgba(62,207,142,.15); color: var(--ok); }
+  .tag.bad { background: rgba(255,93,115,.15); color: var(--bad); }
+  .tag.warn { background: rgba(245,165,36,.15); color: var(--warn); }
+  .tag.info { background: rgba(91,157,255,.15); color: var(--accent); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .verify-banner { padding: 12px 14px; border-radius: 8px; font-weight: 600; display: flex; gap: 10px; align-items: center; }
+  .verify-banner.ok { background: rgba(62,207,142,.12); border: 1px solid rgba(62,207,142,.4); }
+  .verify-banner.bad { background: rgba(255,93,115,.12); border: 1px solid rgba(255,93,115,.4); }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .muted { color: var(--muted); }
+  .queuebar { height: 8px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .queuebar > div { height: 100%; background: var(--accent); transition: width .3s; }
+  details summary { cursor: pointer; color: var(--muted); }
+  code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>影子复制控制台</h1>
+  <span class="sub">反向代理 → 真实上游（业务）＋ 影子端（回显副本，at-most-once，不重试）</span>
+  <span class="spacer" style="flex:1"></span>
+  <button class="secondary" id="btn-refresh">立即刷新</button>
+  <button class="secondary" id="btn-verify">运行完整性核对</button>
+  <button class="secondary" id="btn-reset">重置全部观测数据</button>
+</header>
+
+<main>
+  <div class="grid">
+    <section class="panel">
+      <h2>影子端延迟（慢影子模拟）</h2>
+      <div class="row">
+        <input type="number" id="delay" min="0" max="60000" step="100" value="0" />
+        <span class="muted">ms</span>
+        <button id="btn-delay">应用</button>
+      </div>
+      <div class="hint">延迟在影子端自身生效。真实请求走独立分支，不应被此延迟拖慢；影子超时（默认 5s）只记账、不重试。</div>
+    </section>
+
+    <section class="panel">
+      <h2>采样策略（按会话粘滞）</h2>
+      <label>模式</label>
+      <select id="sample-mode">
+        <option value="all">全量复制（all）</option>
+        <option value="ratio">按比例采样（ratio）</option>
+        <option value="off">关闭复制（off）</option>
+      </select>
+      <label>采样率（仅 ratio，0–1；同会话哈希到固定桶，决策恒定）</label>
+      <div class="row">
+        <input type="number" id="sample-rate" min="0" max="1" step="0.1" value="1" />
+        <button id="btn-sampling">应用</button>
+      </div>
+      <div class="hint">会话来源优先级：Cookie <code>sid</code> → 请求头 <code>x-session-id</code> → IP+UA 派生。切换采样配置后配置代际递增，会话决策按新代际重算。</div>
+    </section>
+
+    <section class="panel">
+      <h2>队列保留策略与请求头黑名单</h2>
+      <label>队列满时</label>
+      <select id="retention">
+        <option value="drop-new">drop-new：保留已排队样本，丢弃新样本（默认，可解释）</option>
+        <option value="drop-old">drop-old：挤掉最旧样本，为新样本腾位</option>
+      </select>
+      <div class="row" style="margin-top:8px">
+        <button id="btn-policy">应用保留策略</button>
+      </div>
+      <label style="margin-top:14px">影子禁发请求头（逗号分隔，小写）</label>
+      <div class="row">
+        <input type="text" id="blacklist" value="cookie, authorization, x-api-key, proxy-authorization" />
+        <button id="btn-blacklist">应用黑名单</button>
+      </div>
+      <div class="hint">黑名单只作用于影子副本；发往真实上游的请求头保持原样，核对报告会逐头验证。</div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>实时指标</h2>
+    <div class="kpis" id="kpis"></div>
+    <div class="hint" style="margin-top:10px">
+      队列深度 <span id="qd" class="mono"></span>
+      <div class="queuebar"><div id="qbar" style="width:0%"></div></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>完整性核对（真实请求无重试/无改写 · 黑名单生效 · 变更路由不泄漏）</h2>
+    <div id="verify-box"><span class="muted">点击右上角“运行完整性核对”…</span></div>
+  </section>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>会话粘滞视图（整段交流可复现）</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>会话</th><th>来源</th><th>固定桶</th><th>请求</th><th>复制</th><th>未采样</th></tr></thead>
+          <tbody id="sessions"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>影子投递（含影子端实际回显）</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>时间</th><th>关联ID / 路径</th><th>状态</th><th>耗时</th><th>影子seq</th></tr></thead>
+          <tbody id="deliveries"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>被丢弃 / 未复制的样本（含原因）</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>时间</th><th>原因</th><th>会话 / 桶</th><th>路径 / 关联ID</th></tr></thead>
+        <tbody id="drops"></tbody>
+      </table>
+    </div>
+    <details style="margin-top:10px">
+      <summary>采样决策原始日志（每个候选只读请求一条）</summary>
+      <div class="scroll" style="margin-top:8px; max-height:260px">
+        <table>
+          <thead><tr><th>时间</th><th>决策</th><th>原因</th><th>会话/桶</th><th>路径</th></tr></thead>
+          <tbody id="decisions"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) throw new Error(`${path} → ${res.status}: ${await res.text()}`);
+  return res.json();
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function tag(cls, text) { return `<span class="tag ${cls}">${esc(text)}</span>`; }
+function time(iso) { return iso ? new Date(iso).toLocaleTimeString('zh-CN', { hour12: false }) : ''; }
+
+async function applyConfig() {
+  await api('/__admin/sampling', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: $('sample-mode').value, rate: Number($('sample-rate').value) }),
+  });
+}
+
+$('btn-delay').onclick = async () => {
+  await api('/__admin/shadow-delay', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ delayMs: Number($('delay').value) }),
+  });
+  refresh();
+};
+$('btn-sampling').onclick = async () => { await applyConfig(); refresh(); };
+$('sample-mode').onchange = async () => { await applyConfig(); refresh(); };
+$('btn-policy').onclick = async () => {
+  await api('/__admin/policy', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ retention: $('retention').value }),
+  });
+  refresh();
+};
+$('btn-blacklist').onclick = async () => {
+  const headers = $('blacklist').value.split(',').map((s) => s.trim()).filter(Boolean);
+  await api('/__admin/blacklist', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ headers }),
+  });
+  refresh();
+};
+$('btn-reset').onclick = async () => { await api('/__admin/reset', { method: 'POST' }); refresh(); };
+$('btn-refresh').onclick = refresh;
+$('btn-verify').onclick = runVerify;
+
+const KPI_DEFS = [
+  ['totalRequests', '总请求'], ['eligibleRequests', '只读候选'], ['sampledKept', '采样保留'],
+  ['sampledDropped', '采样丢弃'], ['delivered', '影子成功投递'], ['shadowTimeouts', '影子超时'],
+  ['shadowErrors', '影子错误'], ['queueFullDropNew', '满队丢新'], ['queueEvictedOld', '挤掉旧样本'],
+  ['bodyTooLargeDrops', '请求体超限'], ['upstreamErrors', '上游错误'],
+];
+
+function renderKpis(c) {
+  $('kpis').innerHTML = KPI_DEFS.map(([k, label]) =>
+    `<div class="kpi"><div class="v">${c[k] ?? 0}</div><div class="k">${label}</div></div>`).join('');
+  const pct = stats ? Math.round((stats.queueDepth / stats.queueCapacity) * 100) : 0;
+  $('qd').textContent = `${stats?.queueDepth ?? 0} / ${stats?.queueCapacity ?? '-'}`;
+  $('qbar').style.width = pct + '%';
+}
+
+let stats = null;
+function renderTables() {
+  $('sessions').innerHTML = (stats.sessions || []).map((s) => `
+    <tr>
+      <td class="mono">${esc(s.sessionId.slice(0, 28))}</td>
+      <td>${esc(s.source)}</td>
+      <td class="mono">${s.bucket}</td>
+      <td>${s.requests}</td>
+      <td>${tag('ok', s.kept)}</td>
+      <td>${tag(s.dropped ? 'warn' : 'info', s.dropped)}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无</td></tr>';
+
+  $('deliveries').innerHTML = (stats.deliveries || []).map((d) => `
+    <tr>
+      <td>${time(d.at)}</td>
+      <td><div class="mono">${esc(d.correlationId)}</div><div class="muted">${esc(d.method)} ${esc(d.path)}</div></td>
+      <td>${d.shadowStatus === 200 ? tag('ok', '200 回显') : tag('bad', String(d.shadowStatus))}
+          ${d.error ? `<div class="muted">${esc(d.error)} · retried=${esc(d.retried ?? false)}</div>` : ''}</td>
+      <td class="mono">${d.durationMs}ms</td>
+      <td class="mono">${esc(d.shadowSeq ?? '-')}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted">暂无</td></tr>';
+
+  const dropRows = [
+    ...(stats.drops || []).map((d) => [d.at, d.reason, `${d.sessionId ?? '-'} / ${d.bucket ?? '-'}`, `${d.path ?? ''} ${d.evictedPath ? '(挤出 ' + esc(d.evictedPath) + ')' : ''} ${d.correlationId ?? d.evictedCorrelationId ?? ''}`]),
+  ];
+  $('drops').innerHTML = dropRows.map((r) => `
+    <tr><td>${time(r[0])}</td><td>${tag('warn', r[1])}</td><td class="mono">${esc(r[2])}</td>
+    <td class="mono">${esc(r[3])}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">暂无丢弃</td></tr>';
+
+  $('decisions').innerHTML = (stats.decisions || []).map((d) => `
+    <tr>
+      <td>${time(d.at)}</td>
+      <td>${d.keep ? tag('ok', '复制') : tag('info', '不复制')}</td>
+      <td class="mono">${esc(d.reason)}</td>
+      <td class="mono">${esc((d.sessionId || '').slice(0, 20))} / ${d.bucket}</td>
+      <td class="mono">${esc(d.path)}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted">暂无</td></tr>';
+}
+
+async function refresh() {
+  stats = await api('/__admin/stats');
+  $('sample-mode').value = stats.config.sampleMode;
+  $('sample-rate').value = stats.config.sampleRate;
+  $('retention').value = stats.config.retention;
+  $('blacklist').value = stats.config.shadowHeaderBlacklist.join(', ');
+  renderKpis(stats.counters);
+  renderTables();
+}
+
+async function runVerify() {
+  const report = await api('/__admin/verify');
+  const problems = (report.problems || []).map((p) => `<li>${esc(p)}</li>`).join('');
+  const checks = (report.headerChecks || []).map((c) => `
+    <tr>
+      <td class="mono">${esc(c.correlationId)}</td>
+      <td class="mono">${esc(c.path)}</td>
+      <td>${c.ok ? tag('ok', '一致') : tag('bad', '异常')}</td>
+      <td>${esc((c.mismatches || []).join('；'))}</td>
+    </tr>`).join('');
+  $('verify-box').innerHTML = `
+    <div class="verify-banner ${report.ok ? 'ok' : 'bad'}">
+      ${report.ok ? '✓ 核对通过' : '✗ 发现问题'}
+      <span class="muted" style="font-weight:400">
+        上游请求 ${report.upstreamRequestCount} 条（seq 唯一即无重试）· 影子收到 ${report.shadowReceivedCount} 条 · 投递记录 ${report.deliveryCount} 条
+      </span>
+    </div>
+    ${problems ? `<ul>${problems}</ul>` : ''}
+    <div class="scroll" style="margin-top:10px; max-height:240px">
+      <table>
+        <thead><tr><th>关联ID</th><th>路径</th><th>结论</th><th>明细</th></tr></thead>
+        <tbody>${checks || '<tr><td colspan="4" class="muted">暂无已完成投递</td></tr>'}</tbody>
+      </table>
+    </div>
+    <h3 style="font-size:13px;color:var(--muted);margin:14px 0 6px">丢弃样本清单（${report.droppedSamples.length}）</h3>
+    <div class="scroll" style="max-height:220px">
+      <table>
+        <thead><tr><th>时间</th><th>原因</th><th>会话/桶</th><th>路径/关联ID</th></tr></thead>
+        <tbody>${(report.droppedSamples || []).map((d) => `
+          <tr><td>${time(d.at)}</td><td>${tag('warn', d.reason)}</td>
+          <td class="mono">${esc((d.sessionId || '-') + ' / ' + (d.bucket ?? '-'))}</td>
+          <td class="mono">${esc((d.path || '') + ' ' + (d.correlationId || ''))}</td></tr>`).join('')
+          || '<tr><td colspan="4" class="muted">无丢弃样本</td></tr>'}</tbody>
+      </table>
+    </div>`;
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
